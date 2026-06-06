@@ -1,0 +1,217 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model User {
+  id             String    @id @default(cuid())
+  name           String
+  email          String    @unique
+  password       String?               // Nullable — Google users have no password
+  role           String    @default("procurement_officer")
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  // Email verification
+  isVerified     Boolean   @default(false)   // IMPORTANT: false, not true
+  otpHash        String?                      // Store HASHED OTP, never plain text
+  otpExpires     DateTime?
+  otpAttempts    Int       @default(0)        // Max 5 attempts then lockout
+  otpLastSentAt  DateTime?                    // Enforce 60s resend cooldown
+
+  // Google Auth
+  googleId       String?   @unique
+  avatarUrl      String?
+
+  // Refresh token (stored server-side for revocation)
+  refreshToken   String?
+  refreshTokenExpires DateTime?
+
+  // Vendor link (only for role=vendor)
+  vendorId       String?   @unique
+  vendor         Vendor?   @relation(fields: [vendorId], references: [id])
+
+  // Audit
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([email])
+  @@index([googleId])
+}
+
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  industry    String?
+  gstNumber   String?
+  logoUrl     String?
+  createdAt   DateTime @default(now())
+  users       User[]
+}
+
+model Vendor {
+  id            String   @id @default(cuid())
+  name          String
+  code          String   @unique  // VND-0001
+  email         String
+  phone         String?
+  contactPerson String?
+  category      String   @default("[]") // Using String since SQLite doesn't support String[] array
+  status        String   @default("active")
+  gstNumber     String?
+  panNumber     String?
+  address       String?  // Using String for JSON in SQLite
+  rating        Float    @default(0)
+  bankDetails   String?  // Using String for JSON in SQLite
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Reverse relation to User
+  user          User?    // One vendor = one user account
+
+  // Relations to procurement entities
+  rfqInvites    RFQVendor[]
+  quotations    Quotation[]
+  purchaseOrders PurchaseOrder[]
+  invoices      Invoice[]
+}
+
+model RFQ {
+  id                 String    @id @default(cuid())
+  number             String    @unique
+  title              String
+  description        String?
+  category           String
+  priority           String    @default("medium")
+  status             String    @default("draft") // draft, open, closed, awarded
+  budgetEstimate     Float?
+  submissionDeadline DateTime?
+  deliveryDate       DateTime?
+  terms              String?
+  lineItems          String    @default("[]") // JSON string for SQLite
+  vendors            String    @default("[]") // JSON string for invited vendor IDs
+  createdBy          String
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  quotations         Quotation[]
+  rfqVendors         RFQVendor[]
+  purchaseOrders     PurchaseOrder[]
+}
+
+model RFQVendor {
+  id        String   @id @default(cuid())
+  rfqId     String
+  vendorId  String
+  status    String   @default("invited") // invited, acknowledged, declined
+  createdAt DateTime @default(now())
+  
+  rfq       RFQ      @relation(fields: [rfqId], references: [id])
+  vendor    Vendor   @relation(fields: [vendorId], references: [id])
+
+  @@unique([rfqId, vendorId])
+}
+
+model Quotation {
+  id               String    @id @default(cuid())
+  rfqId            String
+  vendorId         String
+  ref              String    @unique
+  status           String    @default("draft") // draft, submitted, reviewing, awarded, rejected
+  lineItems        String    @default("[]") // JSON string for SQLite
+  validUntil       DateTime?
+  deliveryTimeline String?
+  terms            String?
+  submittedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  rfq              RFQ       @relation(fields: [rfqId], references: [id])
+  vendor           Vendor    @relation(fields: [vendorId], references: [id])
+}
+
+model PurchaseOrder {
+  id           String    @id @default(cuid())
+  number       String    @unique
+  rfqId        String?
+  rfqNumber    String?
+  vendorId     String
+  status       String    @default("draft") // draft, issued, acknowledged, delivered, cancelled
+  amount       Float
+  deliveryDate DateTime?
+  lineItems    String    @default("[]") // JSON string for SQLite
+  terms        String?
+  billingAddr  String?
+  shippingAddr String?
+  createdBy    String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  vendor       Vendor    @relation(fields: [vendorId], references: [id])
+  rfq          RFQ?      @relation(fields: [rfqId], references: [id])
+  invoices     Invoice[]
+}
+
+model Invoice {
+  id          String   @id @default(cuid())
+  number      String   @unique
+  poId        String
+  vendorId    String
+  status      String   @default("draft") // draft, sent, approved, paid, overdue
+  amount      Float
+  invoiceDate DateTime @default(now())
+  dueDate     DateTime?
+  lineItems   String   @default("[]") // JSON string for SQLite
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  purchaseOrder PurchaseOrder @relation(fields: [poId], references: [id])
+  vendor        Vendor        @relation(fields: [vendorId], references: [id])
+}
+
+model Approval {
+  id          String   @id @default(cuid())
+  type        String   // rfq, quotation, po, invoice
+  referenceId String
+  status      String   @default("pending") // pending, approved, rejected
+  amount      Float?
+  requestedBy String
+  assignedTo  String
+  comments    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String
+  action      String
+  entityType  String
+  entityId    String
+  entityRef   String?
+  details     String?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+}
+
+model Notification {
+  id          String   @id @default(cuid())
+  userId      String?  // null means broadcast to role
+  role        String?  // broadcast to specific role
+  type        String
+  title       String
+  message     String
+  read        Boolean  @default(false)
+  link        String?
+  createdAt   DateTime @default(now())
+}
